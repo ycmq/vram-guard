@@ -1,0 +1,70 @@
+name: Build and Release VRAM Guard
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build portable VramGuard.exe
+        shell: pwsh
+        run: |
+          dotnet build VramGuard.csproj -c Release -o release-out
+          if (-not (Test-Path "release-out\VramGuard.exe")) {
+            throw "Build succeeded but release-out\VramGuard.exe was not produced."
+          }
+          $hash = (Get-FileHash "release-out\VramGuard.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  VramGuard.exe" | Out-File -FilePath "release-out\VramGuard.exe.sha256" -Encoding ascii
+          Get-ChildItem release-out
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $notes = @"
+          Portable Windows x64 release of **VRAM Guard** ($tag).
+
+          ### Download & Run
+          - Download **VramGuard.exe** (uses built-in Windows 10/11 .NET Framework 4.8 — no install or runtime required).
+          - Double-click to run (renders in software mode for a 0 MB VRAM footprint).
+
+          ### Highlights
+          - Live discrete GPU VRAM & iGPU readiness dashboard
+          - Multi-app checkbox selection with batch switching (iGPU / dGPU / Default) and batch **Restart Checked**
+          - One-click offload for browsers and Electron apps while keeping monitors & G-Sync on your dGPU
+          - Portable JSON profile export/import and **Undo Session**
+          "@
+
+          $exists = $false
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release upload $tag "release-out\VramGuard.exe" "release-out\VramGuard.exe.sha256" --clobber
+          } else {
+            gh release create $tag "release-out\VramGuard.exe" "release-out\VramGuard.exe.sha256" `
+              --title "VRAM Guard $tag" `
+              --notes $notes
+          }
